@@ -8,15 +8,16 @@ def read_lines(path):
 lines = read_lines(sys.argv[1])
 
 def parse_line(line):
-    words = line.split()
     label = ""
     operation = ""
     operand = ""
 
     if line[0] == " ":
+        words = line.split(None, 1)
         operation = words[0]
         operand = words[1] if len(words) > 1 else ""
     else:
+        words = line.split(None, 2)
         label = words[0]
         operation = words[1]
         operand = words[2] if len(words) > 2 else ""
@@ -38,6 +39,11 @@ def directive_size(operation, operand):
         return int(operand)
     if operation == "WORD":
         return 3
+    if operation == "BYTE":
+     if operand[0] == "C":
+         return len(operand) - 3
+    if operand[0] == "X":
+         return (len(operand) - 3) // 2
     return None
 
 def pass1(lines):

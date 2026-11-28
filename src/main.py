@@ -31,15 +31,47 @@ def instruction_size(operation):
         return fmt
     return None
 
+def directive_size(operation, operand):
+    if operation == "RESW":
+        return int(operand) * 3
+    if operation == "RESB":
+        return int(operand)
+    if operation == "WORD":
+        return 3
+    return None
 
-for line in lines:
-    line = line.rstrip()
-    if not line:
-        continue
-    if line[0] == ".":
-        continue
-    label, operation, operand = parse_line(line)
-    print(label, "|", operation, "|", operand)
+def pass1(lines):
+    symtab = {}
+    locctr = 0
+    start = 0
+    for line in lines:
+        line = line.rstrip()
+        if not line or line[0] == ".":
+            continue
+        label, operation, operand = parse_line(line)
+
+        if operation == "START":
+            start = int(operand, 16)
+            locctr = start
+            continue
+        if operation == "END":
+            break
+
+        if label:
+            symtab[label] = locctr
+
+        size = instruction_size(operation)
+        if size is None:
+            size = directive_size(operation, operand)
+        if size:
+            locctr += size
+    return symtab, locctr - start
+
+
+lines = read_lines(sys.argv[1])
+symtab, length = pass1(lines)
+print(symtab)
+print(f"{length:06X}")
     
 
 

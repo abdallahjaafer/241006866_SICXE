@@ -1,4 +1,4 @@
-- [ ] Read lines and split into label / operation / operand -> test/t1_parse.asm
+- [x] Read lines and split into label / operation / operand -> test/t1_parse.asm
 - [ ] Pass 1: location counter and symbol table -> test/t2_pass1.asm
 - [ ] Format 1 and 2 instructions -> test/t3_formats12.asm
 - [ ] Format 3 (PC-relative, base-relative) -> test/t4_format3.asm

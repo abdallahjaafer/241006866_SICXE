@@ -1,5 +1,6 @@
 # SIC/XE assembler entry point
 import sys
+from optab import OPTAB
 
 def read_lines(path):
     with open(path) as f:
@@ -22,6 +23,14 @@ def parse_line(line):
 
     return label, operation, operand
 
+def instruction_size(operation):
+    if operation.startswith("+"):
+        return 4
+    if operation in OPTAB:
+        opcode, fmt = OPTAB[operation]
+        return fmt
+    return None
+
 
 for line in lines:
     line = line.rstrip()
@@ -34,5 +43,3 @@ for line in lines:
     
 
 
-
-    

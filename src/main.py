@@ -165,9 +165,44 @@ def encode_format3(operation, operand, address, symtab, littab, base):
     word = (byte1 << 16) | (flags << 12) | disp
     return f"{word:06X}"
 
+def encode_format4(operation, operand, symtab, littab):
+    name = operation[1:]
+    if name not in OPTAB or OPTAB[name][1] != 3:
+        raise ValueError(f"{operation}: only format 3 instructions can use +")
+    opcode = int(OPTAB[name][0], 16)
+    n, i, x = 1, 1, 0
+    text = operand
 
-def pass2(records, symtab, littab):
+    if text.endswith(",X"):
+        x = 1
+        text = text[:-2]
+    if text.startswith("#"):
+        n, i = 0, 1
+        text = text[1:]
+    elif text.startswith("@"):
+        n, i = 1, 0
+        text = text[1:]
+
+    relocatable = False
+    if text == "":
+        addr = 0
+    elif text.isdigit():
+        addr = int(text)
+        if addr > 0xFFFFF:
+            raise ValueError(f"{operation} {operand}: number does not fit in 20 bits")
+    else:
+        addr = littab[text] if text.startswith("=") else symtab[text]
+        relocatable = True
+
+    byte1 = opcode | (n << 1) | i
+    flags = (x << 3) | 1
+    word = (byte1 << 24) | (flags << 20) | addr
+    return f"{word:08X}", relocatable
+
+
+def pass2(records, symtab, littab, start):
     base = None
+    mods = []
     for address, label, operation, operand in records:
         if operation == "BASE":
             base = symtab[operand] if operand in symtab else int(operand)
@@ -177,7 +212,11 @@ def pass2(records, symtab, littab):
             continue
 
         code = None
-        if operation in OPTAB:
+        if operation.startswith("+"):
+            code, relocatable = encode_format4(operation, operand, symtab, littab)
+            if relocatable:
+                mods.append(f"M^{address + 1 - start:06X}^05")
+        elif operation in OPTAB:
             fmt = OPTAB[operation][1]
             if fmt == 1:
                 code = encode_format1(operation)
@@ -185,14 +224,16 @@ def pass2(records, symtab, littab):
                 code = encode_format2(operation, operand)
             else:
                 code = encode_format3(operation, operand, address, symtab, littab, base)
-        elif operation.startswith("+"):
-            code = "(later)"
 
         if code is not None:
             print(f"{address:06X}  {operation:<8}{operand:<10}{code}")
 
+    for m in mods:
+        print(m)
+    return mods
+
 lines = read_lines(sys.argv[1])
 symtab, littab, name, start, length, records = pass1(lines)
-pass2(records, symtab, littab)
+pass2(records, symtab, littab, start)
 
 

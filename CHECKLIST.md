@@ -6,4 +6,4 @@
 - [x] Directives: BYTE, WORD, RESB, RESW, BASE, NOBASE -> test/t6_directives.asm
 - [x] Literals and LTORG -> test/t7_literals.asm
 - [x] Object records H, T, M, E -> test/t1_example.asm
-- [ ] Error messages with line number -> test/t8_errors.asm
+- [x] Error messages with line number -> test/t8_errors.asm

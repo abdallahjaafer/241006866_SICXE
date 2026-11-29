@@ -12,12 +12,14 @@ def parse_line(line):
     operation = ""
     operand = ""
 
-    if line[0] == " ":
+    if line[0] in (" ", "\t"):
         words = line.split(None, 1)
         operation = words[0]
         operand = words[1] if len(words) > 1 else ""
     else:
         words = line.split(None, 2)
+        if len(words) < 2:
+            raise ValueError(f"label '{words[0]}' has no operation")
         label = words[0]
         operation = words[1]
         operand = words[2] if len(words) > 2 else ""
@@ -40,10 +42,11 @@ def constant_size(text):
     return None
 
 def directive_size(operation, operand):
-    if operation == "RESW":
-        return int(operand) * 3
-    if operation == "RESB":
-        return int(operand)
+    if operation in ("RESW", "RESB"):
+        if not operand.isdigit():
+            raise ValueError(f"{operation} needs a decimal count, got '{operand}'")
+        count = int(operand)
+        return count * 3 if operation == "RESW" else count
     if operation == "WORD":
         return 3
     if operation == "BYTE":
@@ -57,7 +60,7 @@ def allocate_literals(pending, littab, locctr):
     pending.clear()
     return locctr
 
-def pass1(lines):
+def pass1(lines, errors):
     symtab = {}
     littab = {}
     pending = []
@@ -65,39 +68,62 @@ def pass1(lines):
     locctr = 0
     start = 0
     name = ""
-    for line in lines:
+    found_end = False
+    lineno = 0
+    for lineno, line in enumerate(lines, start=1):
         line = line.rstrip()
         if not line or line[0] == ".":
             continue
-        label, operation, operand = parse_line(line)
+        try:
+            label, operation, operand = parse_line(line)
 
-        if operation == "START":
-            name = label
-            start = int(operand, 16)
-            locctr = start
-            records.append((locctr, label, operation, operand))
-            continue
+            if operation == "START":
+                name = label
+                try:
+                    start = int(operand, 16)
+                except ValueError:
+                    raise ValueError(f"bad START address '{operand}'")
+                if start > 0xFFFFF:
+                    raise ValueError("START address is above FFFFF")
+                locctr = start
+                records.append((lineno, locctr, label, operation, operand))
+                continue
 
-        records.append((locctr, label, operation, operand))
+            records.append((lineno, locctr, label, operation, operand))
 
-        if operation == "END":
-            locctr = allocate_literals(pending, littab, locctr)
-            break
-        if operation == "LTORG":
-            locctr = allocate_literals(pending, littab, locctr)
-            continue
+            if operation == "END":
+                locctr = allocate_literals(pending, littab, locctr)
+                found_end = True
+                break
+            if operation == "LTORG":
+                locctr = allocate_literals(pending, littab, locctr)
+                continue
 
-        if label:
-            symtab[label] = locctr
+            if label:
+                if label in symtab:
+                    raise ValueError(f"duplicate label '{label}'")
+                symtab[label] = locctr
 
-        if operand.startswith("=") and operand not in littab and operand not in pending:
-            pending.append(operand)
+            if operand.startswith("=") and operand not in littab and operand not in pending:
+                constant_bytes(operand[1:])
+                pending.append(operand)
 
-        size = instruction_size(operation)
-        if size is None:
-            size = directive_size(operation, operand)
-        if size:
-            locctr += size
+            size = instruction_size(operation)
+            if size is None:
+                size = directive_size(operation, operand)
+            if size is None and operation not in ("BASE", "NOBASE"):
+                raise ValueError(f"unknown operation '{operation}'")
+            if size:
+                if locctr + size > 0x100000:
+                    raise ValueError("address goes past FFFFF")
+                locctr += size
+        except ValueError as e:
+            errors.append((lineno, str(e)))
+        except IndexError:
+            errors.append((lineno, "missing or malformed operand"))
+
+    if not found_end:
+        errors.append((lineno, "missing END directive"))
     return symtab, littab, name, start, locctr - start, records
 
 REGISTERS = {"A": 0, "X": 1, "L": 2, "B": 3, "S": 4, "T": 5, "F": 6, "PC": 8, "SW": 9}
@@ -107,27 +133,48 @@ def encode_format1(operation):
     return OPTAB[operation][0]
 
 
+def register(name):
+    if name not in REGISTERS:
+        raise ValueError(f"unknown register '{name}'")
+    return REGISTERS[name]
+
+
 def encode_format2(operation, operand):
     opcode = OPTAB[operation][0]
     parts = operand.split(",")
     if operation in ("CLEAR", "TIXR"):
-        first = REGISTERS[parts[0]]
+        if len(parts) != 1:
+            raise ValueError(f"{operation} takes one register")
+        first = register(parts[0])
         second = 0
     elif operation == "SVC":
+        if len(parts) != 1 or not parts[0].isdigit():
+            raise ValueError("SVC needs one number")
         first = int(parts[0])
+        if first > 15:
+            raise ValueError("SVC number must be 0 to 15")
         second = 0
     elif operation in ("SHIFTL", "SHIFTR"):
-        first = REGISTERS[parts[0]]
-        second = int(parts[1]) - 1
+        if len(parts) != 2 or not parts[1].isdigit():
+            raise ValueError(f"{operation} needs a register and a count")
+        first = register(parts[0])
+        count = int(parts[1])
+        if count < 1 or count > 16:
+            raise ValueError(f"{operation} count must be 1 to 16")
+        second = count - 1
     else:
-        first = REGISTERS[parts[0]]
-        second = REGISTERS[parts[1]]
+        if len(parts) != 2:
+            raise ValueError(f"{operation} takes two registers")
+        first = register(parts[0])
+        second = register(parts[1])
     return opcode + f"{first:X}{second:X}"
 
 def encode_format3(operation, operand, address, symtab, littab, base):
     opcode = int(OPTAB[operation][0], 16)
     n, i, x, b, p = 1, 1, 0, 0, 0
     text = operand
+    if (operation == "RSUB") != (operand == ""):
+        raise ValueError(f"{operation}: only RSUB takes no operand")
 
     if text.endswith(",X"):
         x = 1
@@ -169,6 +216,8 @@ def encode_format4(operation, operand, symtab, littab):
     name = operation[1:]
     if name not in OPTAB or OPTAB[name][1] != 3:
         raise ValueError(f"{operation}: only format 3 instructions can use +")
+    if (name == "RSUB") != (operand == ""):                              # NEW
+        raise ValueError(f"{operation}: only RSUB takes no operand")     # NEW
     opcode = int(OPTAB[name][0], 16)
     n, i, x = 1, 1, 0
     text = operand
@@ -229,12 +278,10 @@ def encode_word(operand, symtab):
 
 
 def entry_address(records, symtab, start):
-    for address, label, operation, operand in records:
+    for lineno, address, label, operation, operand in records:
         if operation == "END" and operand:
-            if operand not in symtab:
-                raise ValueError(f"END {operand}: unknown symbol")
             return symtab[operand]
-    for address, label, operation, operand in records:
+    for lineno, address, label, operation, operand in records:
         if operation in OPTAB or operation.startswith("+"):
             return address
     return start
@@ -276,49 +323,83 @@ def build_object(name, start, length, chunks, mods, entry):
     return out
 
 
-def pass2(records, symtab, littab, start):
+def pass2(records, symtab, littab, start, errors):
     base = None
     chunks = []
     mods = []
-    for address, label, operation, operand in records:
-        if operation == "BASE":
-            base = symtab[operand] if operand in symtab else int(operand)
-            continue
-        if operation == "NOBASE":
-            base = None
-            continue
+    for lineno, address, label, operation, operand in records:
+        try:
+            if operation == "BASE":
+                if operand in symtab:
+                    base = symtab[operand]
+                elif operand.isdigit():
+                    base = int(operand)
+                else:
+                    raise ValueError(f"BASE {operand}: unknown symbol")
+                continue
+            if operation == "NOBASE":
+                base = None
+                continue
+            if operation == "END":
+                if operand and operand not in symtab:
+                    raise ValueError(f"END {operand}: unknown symbol")
+                continue
 
-        code = None
-        if operation.startswith("+"):
-            code, relocatable = encode_format4(operation, operand, symtab, littab)
-            if relocatable:
-                mods.append(f"M^{address + 1 - start:06X}^05")
-        elif operation in OPTAB:
-            fmt = OPTAB[operation][1]
-            if fmt == 1:
-                code = encode_format1(operation)
-            elif fmt == 2:
-                code = encode_format2(operation, operand)
-            else:
-                code = encode_format3(operation, operand, address, symtab, littab, base)
-        elif operation == "BYTE":
-            code = constant_bytes(operand)
-        elif operation == "WORD":
-            code, relocatable = encode_word(operand, symtab)
-            if relocatable:
-                mods.append(f"M^{address - start:06X}^06")
+            code = None
+            if operation.startswith("+"):
+                code, relocatable = encode_format4(operation, operand, symtab, littab)
+                if relocatable:
+                    mods.append(f"M^{address + 1 - start:06X}^05")
+            elif operation in OPTAB:
+                fmt = OPTAB[operation][1]
+                if fmt == 1:
+                    code = encode_format1(operation)
+                elif fmt == 2:
+                    code = encode_format2(operation, operand)
+                else:
+                    code = encode_format3(operation, operand, address, symtab, littab, base)
+            elif operation == "BYTE":
+                code = constant_bytes(operand)
+            elif operation == "WORD":
+                code, relocatable = encode_word(operand, symtab)
+                if relocatable:
+                    mods.append(f"M^{address - start:06X}^06")
 
-        if code is not None:
-            chunks.append((address, code))
+            if code is not None:
+                chunks.append((address, code))
+        except ValueError as e:
+            errors.append((lineno, str(e)))
+        except KeyError as e:
+            errors.append((lineno, f"undefined symbol or register {e}"))
+        except IndexError:
+            errors.append((lineno, f"missing or malformed operand '{operand}'"))
 
     for lit, addr in littab.items():
         chunks.append((addr, constant_bytes(lit[1:])))
     chunks.sort(key=lambda chunk: chunk[0])
     return chunks, mods
 
-lines = read_lines(sys.argv[1])
-symtab, littab, name, start, length, records = pass1(lines)
-chunks, mods = pass2(records, symtab, littab, start)
+if len(sys.argv) < 2:
+    print("usage: python src/main.py <input.asm> [output.obj]")
+    sys.exit(1)
+
+try:
+    lines = read_lines(sys.argv[1])
+except FileNotFoundError:
+    print(f"cannot open '{sys.argv[1]}'")
+    sys.exit(1)
+
+errors = []
+symtab, littab, name, start, length, records = pass1(lines, errors)
+if not errors:
+    chunks, mods = pass2(records, symtab, littab, start, errors)
+
+if errors:
+    print(f"Assembly FAILED: {len(errors)} error(s)")
+    for lineno, message in errors:
+        print(f"  line {lineno}: {message}")
+    sys.exit(1)
+
 entry = entry_address(records, symtab, start)
 object_lines = build_object(name, start, length, chunks, mods, entry)
 

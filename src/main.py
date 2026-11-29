@@ -199,9 +199,86 @@ def encode_format4(operation, operand, symtab, littab):
     word = (byte1 << 24) | (flags << 20) | addr
     return f"{word:08X}", relocatable
 
+def constant_bytes(text):
+    if len(text) < 3 or text[1] != "'" or text[-1] != "'":
+        raise ValueError(f"bad constant {text}")
+    kind = text[0]
+    body = text[2:-1]
+    if body == "":
+        raise ValueError(f"empty constant {text}")
+    if kind == "C":
+        return "".join(f"{ord(ch):02X}" for ch in body)
+    if kind == "X":
+        if len(body) % 2 != 0:
+            raise ValueError(f"{text} needs an even number of hex digits")
+        if not all(ch in "0123456789ABCDEFabcdef" for ch in body):
+            raise ValueError(f"{text} has a non-hex digit")
+        return body.upper()
+    raise ValueError(f"bad constant {text}")
+
+
+def encode_word(operand, symtab):
+    if operand.isdigit() or (operand.startswith("-") and operand[1:].isdigit()):
+        value = int(operand)
+        if value < -8388608 or value > 16777215:
+            raise ValueError(f"WORD {operand} does not fit in 3 bytes")
+        return f"{value & 0xFFFFFF:06X}", False
+    if operand in symtab:
+        return f"{symtab[operand]:06X}", True
+    raise ValueError(f"WORD {operand}: not a number or known symbol")
+
+
+def entry_address(records, symtab, start):
+    for address, label, operation, operand in records:
+        if operation == "END" and operand:
+            if operand not in symtab:
+                raise ValueError(f"END {operand}: unknown symbol")
+            return symtab[operand]
+    for address, label, operation, operand in records:
+        if operation in OPTAB or operation.startswith("+"):
+            return address
+    return start
+
+
+def build_object(name, start, length, chunks, mods, entry):
+    out = [f"H^{name:<6}^{start:06X}^{length:06X}"]
+
+    pieces = []
+    for address, code in chunks:
+        while len(code) > 60:
+            pieces.append((address, code[:60]))
+            address += 30
+            code = code[60:]
+        pieces.append((address, code))
+
+    rec_start = None
+    rec_codes = []
+    rec_bytes = 0
+    for address, code in pieces:
+        size = len(code) // 2
+        if rec_start is not None:
+            gap = address != rec_start + rec_bytes
+            too_big = rec_bytes + size > 30
+            if gap or too_big:
+                out.append(f"T^{rec_start:06X}^{rec_bytes:02X}^" + "^".join(rec_codes))
+                rec_start = None
+        if rec_start is None:
+            rec_start = address
+            rec_codes = []
+            rec_bytes = 0
+        rec_codes.append(code)
+        rec_bytes += size
+    if rec_start is not None:
+        out.append(f"T^{rec_start:06X}^{rec_bytes:02X}^" + "^".join(rec_codes))
+
+    out.extend(mods)
+    out.append(f"E^{entry:06X}")
+    return out
+
 
 def pass2(records, symtab, littab, start):
     base = None
+    chunks = []
     mods = []
     for address, label, operation, operand in records:
         if operation == "BASE":
@@ -224,16 +301,31 @@ def pass2(records, symtab, littab, start):
                 code = encode_format2(operation, operand)
             else:
                 code = encode_format3(operation, operand, address, symtab, littab, base)
+        elif operation == "BYTE":
+            code = constant_bytes(operand)
+        elif operation == "WORD":
+            code, relocatable = encode_word(operand, symtab)
+            if relocatable:
+                mods.append(f"M^{address - start:06X}^06")
 
         if code is not None:
-            print(f"{address:06X}  {operation:<8}{operand:<10}{code}")
+            chunks.append((address, code))
 
-    for m in mods:
-        print(m)
-    return mods
+    for lit, addr in littab.items():
+        chunks.append((addr, constant_bytes(lit[1:])))
+    chunks.sort(key=lambda chunk: chunk[0])
+    return chunks, mods
 
 lines = read_lines(sys.argv[1])
 symtab, littab, name, start, length, records = pass1(lines)
-pass2(records, symtab, littab, start)
+chunks, mods = pass2(records, symtab, littab, start)
+entry = entry_address(records, symtab, start)
+object_lines = build_object(name, start, length, chunks, mods, entry)
 
+for text in object_lines:
+    print(text)
+
+if len(sys.argv) > 2:
+    with open(sys.argv[2], "w") as f:
+        f.write("\n".join(object_lines) + "\n")
 

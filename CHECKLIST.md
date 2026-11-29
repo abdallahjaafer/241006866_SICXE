@@ -1,9 +1,9 @@
 - [x] Read lines and split into label / operation / operand -> test/t1_parse.asm
 - [x] Pass 1: location counter and symbol table -> test/t2_pass1.asm
-- [ ] Format 1 and 2 instructions -> test/t3_formats12.asm
-- [ ] Format 3 (PC-relative, base-relative) -> test/t4_format3.asm
-- [ ] Format 4 with + and M records -> test/t5_format4.asm
-- [ ] Directives: BYTE, WORD, RESB, RESW, BASE, NOBASE -> test/t6_directives.asm
-- [ ] Literals and LTORG -> test/t7_literals.asm
-- [ ] Object records H, T, M, E -> test/t1_example.asm
+- [x] Format 1 and 2 instructions -> test/t3_formats12.asm
+- [x] Format 3 (PC-relative, base-relative) -> test/t4_format3.asm
+- [x] Format 4 with + and M records -> test/t5_format4.asm
+- [x] Directives: BYTE, WORD, RESB, RESW, BASE, NOBASE -> test/t6_directives.asm
+- [x] Literals and LTORG -> test/t7_literals.asm
+- [x] Object records H, T, M, E -> test/t1_example.asm
 - [ ] Error messages with line number -> test/t8_errors.asm
